@@ -132,3 +132,33 @@ code { background: #1f2733; padding: 1px 5px; border-radius: 4px; font-size: 12p
 .log li + li { margin-top: 3px; }
 
 .footer { margin-top: 24px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+
+/* ② 메모리 게이지 + 시뮬레이션 오류 */
+.gauge-wrap { display: flex; flex-direction: column; gap: 4px; }
+.gauge-label { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); }
+.gauge-label b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.gauge { position: relative; height: 16px; background: #0f141b; border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
+.gauge .fill { height: 100%; transition: width .6s ease, background .3s; }
+.gauge .cap { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; opacity: .7; }
+.gauge.full { animation: pulse .5s infinite alternate; }
+@keyframes pulse { to { box-shadow: 0 0 14px var(--bad); } }
+.gauge-foot { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); gap: 8px; flex-wrap: wrap; }
+.terminal { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.terminal.hot { border-color: var(--bad); animation: shake .25s 4; }
+@keyframes shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+.terminal-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; background: #1f2733; padding: 4px 10px; font-size: 11px; color: #ffd978; }
+.terminal-body { background: #07090d; height: 170px; overflow: auto; padding: 6px 10px; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; line-height: 1.5; }
+.terminal-body .err { color: #ff7b7b; }
+.terminal-body .ok { color: var(--ok); font-weight: 700; }
+.oom-toast {
+  position: fixed; right: 16px; bottom: 16px; z-index: 10; background: #3d1414; border: 1px solid var(--bad);
+  color: #ffd0d0; padding: 12px 16px; border-radius: 10px; font-weight: 700; box-shadow: 0 0 24px #ff5c5c66;
+  animation: pulse .5s infinite alternate;
+}
+.oom-toast small { font-weight: 400; opacity: .8; }
+.page.oom { box-shadow: inset 0 0 120px #ff000033; }
+.cards.frozen { position: relative; }
+.cards.frozen::after {
+  content: '화면 갱신 중단 · 메모리 부족 (시뮬레이션)'; position: absolute; inset: 0; display: grid; place-items: center;
+  background: #2a0b0bcc; color: #ffb3b3; font-weight: 800; font-size: 20px; border-radius: 10px; border: 2px solid var(--bad);
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Chart, minMaxDecimate, type ChartSeries } from './components/Chart';
 import {
   EQUIPMENT,
@@ -16,6 +16,8 @@ import { STALE_MS, metrics, useSensorStream, type SensorStream } from './stream/
 
 const WINDOW_SIZE = 600; // 채널당 최근 600개 = 10Hz × 60초
 const LIVE_SPAN = 60_000;
+/** 시연용 가상 메모리 한도. 실제 브라우저는 점 3만 개로는 멈추지 않는다. */
+const MOCK_MEMORY_LIMIT = 30_000;
 
 const hms = (t: number) => new Date(t).toLocaleTimeString('ko-KR', { hour12: false });
 const hmsMs = (t: number) => `${hms(t)}.${String(new Date(t).getMilliseconds()).padStart(3, '0')}`;
@@ -40,6 +42,8 @@ export default function App() {
   const [batching, setBatching] = useState(true);
   const [batchMs, setBatchMs] = useState(1000);
   const [slidingWindow, setSlidingWindow] = useState(true);
+  const [accelerate, setAccelerate] = useState(true);
+  const [crashed, setCrashed] = useState(false);
   const [renderer, setRenderer] = useState<'canvas' | 'svg'>('canvas');
   const [decimate, setDecimate] = useState(false);
   const [overlay, setOverlay] = useState<'all' | 'one'>('all');
@@ -50,7 +54,14 @@ export default function App() {
   const [history, setHistory] = useState<Map<string, { t: number; v: number }[]> | null>(null);
   const [, setUiTick] = useState(0);
 
-  const stream = useSensorStream({ batching, batchMs, slidingWindow, windowSize: WINDOW_SIZE });
+  const stream = useSensorStream({ batching, batchMs, slidingWindow, windowSize: WINDOW_SIZE, accelerate });
+
+  // ② 윈도우를 끈 채 점이 가상 한도를 넘으면 '메모리 부족' 시뮬레이션, 윈도우를 켜면 복구
+  const overLimit = !slidingWindow && stream.rates.points >= MOCK_MEMORY_LIMIT;
+  useEffect(() => {
+    if (slidingWindow) setCrashed(false);
+    else if (overLimit) setCrashed(true);
+  }, [overLimit, slidingWindow]);
 
   // 긴 기간은 원본 대신 서버가 줄여 준 값(1분 평균)을 받는다
   useEffect(() => {
@@ -96,7 +107,12 @@ export default function App() {
   };
 
   return (
-    <div className="page">
+    <div className={`page ${crashed ? 'oom' : ''}`}>
+      {crashed && (
+        <div className="oom-toast">
+          💥 메모리 부족 <small>(시뮬레이션)</small> — ② 슬라이딩 윈도우를 켜면 복구됩니다
+        </div>
+      )}
       <div className="mock-banner">
         ⚠️ <b>MOCK 데이터</b> — 이 페이지의 설비·센서 값, 알람, AI 예측은 모두 브라우저 안에서 만든 가짜 데이터입니다. 실제
         설비·서버·AI 모델과 연결되어 있지 않습니다.
@@ -112,7 +128,7 @@ export default function App() {
 
       {/* ───────────── 1. 화면 구성요소 ───────────── */}
       <h2 className="section-title">1. 화면 구성요소</h2>
-      <div className="cards">
+      <div className={`cards ${crashed ? 'frozen' : ''}`}>
         {EQUIPMENT.map((eq) => (
           <EquipmentCard
             key={eq.id}
@@ -209,6 +225,11 @@ export default function App() {
             <Switch on={slidingWindow} onChange={setSlidingWindow} label={`슬라이딩 윈도우 (채널당 ${WINDOW_SIZE}개)`} />
           </div>
           <div className="controls">
+            <Switch on={accelerate} onChange={setAccelerate} label="시연 가속 ×10 (윈도우 OFF일 때 받은 값을 10배로 복제해 쌓기)" />
+          </div>
+          <MemoryGauge points={stream.rates.points} slidingWindow={slidingWindow} />
+          <ErrorFlood active={crashed} points={stream.rates.points} />
+          <div className="controls">
             <div className="seg small">
               <button className={range === 'live' ? 'on' : ''} onClick={() => setRange('live')}>
                 최근 60초 (원본)
@@ -218,13 +239,10 @@ export default function App() {
               </button>
             </div>
           </div>
-          <Metric
-            items={[
-              ['메모리에 든 점', `${stream.rates.points.toLocaleString()}개`, !slidingWindow],
-              ['상한', slidingWindow ? `${(WINDOW_SIZE * 18).toLocaleString()}개` : '없음'],
-            ]}
-          />
-          <p className="hint">윈도우를 끄면 점 개수가 멈추지 않고 늘어납니다. 1시간 보기는 채널당 원본 36,000개 대신 60개만 받습니다.</p>
+          <p className="hint">
+            윈도우를 끄면 점이 멈추지 않고 늘어나다가 3만 개(시연용 가상 한도)를 넘으면 오류가 쏟아집니다. 다시 켜면 채널당 최근 600개만
+            남기고 정리됩니다. 1시간 보기는 채널당 원본 36,000개 대신 60개만 받습니다.
+          </p>
         </Problem>
 
         <Problem
@@ -470,6 +488,96 @@ function Metric({ items }: { items: [string, string, boolean?][] }) {
           <b>{v}</b>
         </div>
       ))}
+    </div>
+  );
+}
+
+function MemoryGauge({ points, slidingWindow }: { points: number; slidingWindow: boolean }) {
+  const pct = Math.min(100, (points / MOCK_MEMORY_LIMIT) * 100);
+  const color = pct >= 100 ? 'var(--bad)' : pct >= 70 ? 'var(--warn)' : 'var(--ok)';
+  const cap = ((WINDOW_SIZE * 18) / MOCK_MEMORY_LIMIT) * 100;
+  return (
+    <div className="gauge-wrap">
+      <div className="gauge-label">
+        <span>메모리에 든 점</span>
+        <b style={{ color }}>
+          {points.toLocaleString()} / {MOCK_MEMORY_LIMIT.toLocaleString()}
+        </b>
+      </div>
+      <div className={`gauge ${pct >= 100 ? 'full' : ''}`}>
+        <div className="fill" style={{ width: `${pct}%`, background: color }} />
+        <div className="cap" style={{ left: `${cap}%` }} title="윈도우 ON 상한" />
+      </div>
+      <div className="gauge-foot">
+        <span>
+          ┃ 윈도우 ON 상한 {(WINDOW_SIZE * 18).toLocaleString()}개 {slidingWindow ? '— 여기서 멈춤' : ''}
+        </span>
+        <span>시연용 가상 한도 (실제 브라우저 한도 아님)</span>
+      </div>
+    </div>
+  );
+}
+
+const ERROR_TEMPLATES: ((n: number) => string)[] = [
+  (n) => `Uncaught RangeError: 메모리 한도 초과 — 점 ${n.toLocaleString()}개`,
+  () => 'FATAL ERROR: Reached heap limit — Allocation failed: JavaScript heap out of memory',
+  () => `[ws] 수신 버퍼 넘침 — 메시지 ${Math.floor(200 + Math.random() * 1800)}건 버림`,
+  () => `[render] 프레임 ${Math.floor(300 + Math.random() * 900)}ms 지연 — 화면 응답 없음`,
+  () => `[gc] 가비지 컬렉션 ${Math.floor(80 + Math.random() * 400)}ms — 메인 스레드 정지`,
+  () => '[chart] 펌프-05 진동 차트 갱신 실패 — 마지막 값으로 고정됨',
+  () => '[alarm] 알람 판정 지연 — 임계값 초과 감지 늦어짐',
+];
+
+/** 시뮬레이션 오류 로그. 한도를 넘으면 빠르게 쏟아지고, 윈도우를 켜면 복구 메시지를 남긴다. */
+function ErrorFlood({ active, points }: { active: boolean; points: number }) {
+  const [lines, setLines] = useState<{ id: number; ts: number; text: string; ok?: boolean }[]>([]);
+  const seq = useRef(0);
+  const wasActive = useRef(false);
+  const pointsRef = useRef(points);
+  pointsRef.current = points;
+  const box = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!active) {
+      if (wasActive.current) {
+        setLines((l) =>
+          [...l, { id: ++seq.current, ts: Date.now(), ok: true, text: '✔ 슬라이딩 윈도우 ON → 채널당 최근 600개만 남기고 정리. 복구됨.' }].slice(-200),
+        );
+      }
+      wasActive.current = false;
+      return;
+    }
+    wasActive.current = true;
+    const id = setInterval(() => {
+      const add = Array.from({ length: 2 + Math.floor(Math.random() * 3) }, () => ({
+        id: ++seq.current,
+        ts: Date.now(),
+        text: ERROR_TEMPLATES[Math.floor(Math.random() * ERROR_TEMPLATES.length)](pointsRef.current),
+      }));
+      setLines((l) => [...l, ...add].slice(-200));
+    }, 90);
+    return () => clearInterval(id);
+  }, [active]);
+
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [lines]);
+
+  if (lines.length === 0) return null;
+  return (
+    <div className={`terminal ${active ? 'hot' : ''}`}>
+      <div className="terminal-head">
+        <span>console</span>
+        <span>⚠ 시연용 가짜 오류 로그 · 3만 개는 시연을 위해 정한 한도입니다</span>
+      </div>
+      <div className="terminal-body" ref={box}>
+        {lines.map((l) => (
+          <div key={l.id} className={l.ok ? 'ok' : 'err'}>
+            <span className="muted">{hms(l.ts)}</span> {l.ok ? '' : '✖ '}
+            {l.text}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

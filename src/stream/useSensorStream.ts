@@ -25,6 +25,8 @@ export interface StreamOptions {
   batchMs: number;
   slidingWindow: boolean;
   windowSize: number;
+  /** 시연 가속: 윈도우가 꺼져 있을 때 받은 값을 10배로 복제해 실제로 메모리에 쌓는다 */
+  accelerate: boolean;
 }
 
 export type ConnState =
@@ -51,6 +53,7 @@ export function useSensorStream(opts: StreamOptions) {
   const levels = useRef(new Map<string, Level>()); // 채널별 현재 상태 (히스테리시스 반영)
   const stale = useRef(new Set<string>());
   const buffer = useRef<Incoming[]>([]);
+  const ballast = useRef<Point[]>([]); // 시연 가속용 복제본 (윈도우를 켜면 비운다)
   const alarms = useRef<Alarm[]>([]);
   const logs = useRef<{ ts: number; text: string }[]>([]);
   const alarmSeq = useRef(0);
@@ -69,6 +72,7 @@ export function useSensorStream(opts: StreamOptions) {
 
   const apply = (batch: Incoming[]) => {
     const o = optsRef.current;
+    if (o.slidingWindow && ballast.current.length > 0) ballast.current = [];
     for (const m of batch) {
       let arr = store.current.get(m.ch);
       if (!arr) store.current.set(m.ch, (arr = []));
@@ -81,6 +85,7 @@ export function useSensorStream(opts: StreamOptions) {
 
       // ② 슬라이딩 윈도우: 채널마다 최근 N개만 남긴다
       if (o.slidingWindow && arr.length > o.windowSize) arr.splice(0, arr.length - o.windowSize);
+      if (!o.slidingWindow && o.accelerate) for (let k = 0; k < 9; k++) ballast.current.push({ ...p });
 
       lastSeen.current.set(m.equipId, m.receivedTs);
 
@@ -179,7 +184,7 @@ export function useSensorStream(opts: StreamOptions) {
           pushAlarm({ ts: now, equipId: eq.id, level: 'info', text: '데이터 수신 재개' });
         }
       }
-      let points = 0;
+      let points = ballast.current.length;
       for (const arr of store.current.values()) points += arr.length;
       setRates({
         msgPerSec: metrics.messages - prev.messages,
